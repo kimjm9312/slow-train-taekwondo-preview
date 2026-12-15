@@ -1,5 +1,31 @@
 # 개발자 인수인계
 
+2026-12-16 기준. [실행 절차](../README.md) · [운영·복구](OPERATIONS.md) · [미완성 항목 및 검증](REVIEW-2026-12-16.md). 루트 index.html은 독립된 정적 공개 데모이고, 이 문서는 아래 서버·앱 소스를 설명한다.
+
+## 변경할 위치와 데이터 흐름
+
+- 웹: app/page.tsx → SlowTrainApp.tsx → features/{home,auth,schedule,admin,profile,center,chat}.tsx → lib/api.ts. 화면 타입은 app/types.ts. manifest.ts 및 public/sw.js는 웹 설치·캐시용이며 API 오프라인 동기화를 하지 않는다.
+- 모바일: mobile/App.tsx → src/screens/* → src/api/client.ts(SecureStore, Bearer). 별도 src/types.ts를 사용한다. 웹을 수정해도 자동 반영되지 않는다.
+- 공통: app/api/v1/**/route.ts → server/{auth,booking,content-crud,database,audit,http,ids}.ts + 일부 라우트의 직접 SQL. db/schema.ts의 Drizzle 정의와 drizzle/*.sql 및 직접 SQL을 함께 대조한다. 저장소 계층으로 완전히 분리된 것은 아니다.
+- 런타임: vite.config.ts, worker/index.ts, build/sites-vite-plugin.ts, wrangler.jsonc, .openai/hosting.json. ASSETS는 정적 자산, DB는 D1, MEDIA는 R2다. DB 덤프·스토어 서명·서비스 계정은 Git에 포함하지 않는다.
+
+## API 지도 (기준점 5a1714c, 37개 route.ts)
+
+접두어 /api/v1. :id는 개별 레코드, *key는 객체 키다. JSON 요청·응답 중심이며 media POST는 multipart, GET은 파일이다. 실패는 주로 {error, code}와 HTTP 상태(400 입력, 401 인증, 403 권한, 404 없음, 409 충돌 등), 일부 삭제는 204. 요청 필드는 해당 route.ts와 호출 화면에서 확인한다.
+
+| 영역 | 상대 경로와 메서드 | 데이터 및 권한 검토 지점 |
+|---|---|---|
+| 인증 | auth/{login,logout,check-id,signup,phone/request,phone/confirm} POST; auth/session GET | users, auth_sessions, phone_verifications. 초기화 및 세션 수명 |
+| 가족 | profile GET/PATCH/PUT/DELETE; children GET/POST, children/:id PATCH/DELETE; notifications GET/PUT | users → children, notification_settings. 본인·보호자 소유권 및 관리자 예외 |
+| 시간표 | sessions GET/POST, sessions/:id PATCH/DELETE, sessions/:id/roster GET/POST/PATCH/DELETE | class_sessions → reservations ← children. 운영진 수업·명단 편집 |
+| 예약 | reservations GET/POST, reservations/:id DELETE; absences GET/POST, absences/:id PATCH; makeup-tickets GET/POST, makeup-tickets/:id PATCH/DELETE | reservations → absences, makeup_tickets → 사용 예약. 보호자 신청·운영진 판정 |
+| 반복 | fixed-schedules GET/PUT; fixed-schedule-requests GET/POST, fixed-schedule-requests/:id PATCH/DELETE | children → fixed_schedules, fixed_schedule_requests. 신청과 승인·직접변경 분리 |
+| 공개 자료 | center GET/PUT/DELETE; content/:resource GET/POST, content/:resource/:id PATCH/DELETE; media POST, media/*key GET | center_content, notices, faqs, programs, staff, facilities 및 R2. 공개 자료와 개인 사진 구분 필요 |
+| 상담 | trials GET/POST, trials/:id PATCH/DELETE; chat/threads GET, chat/threads/:id/messages GET/POST | trial_applications, chat_threads → chat_messages. 상담 접수와 가족별 대화 구분 |
+| 관리 | admin/users GET/POST, admin/users/:id PATCH/DELETE; admin/settings GET/PUT/DELETE; admin/restrictions GET/POST/DELETE; admin/audit-logs GET | users, app_settings, restrictions, audit_logs. 관리자 권한 필요 |
+
+예약 예: sessions의 from/to/childId 조회 → reservations에 sessionId, childId, bookingType 및 필요 시 makeupTicketId 제출 → 반환 상태 확인 → 다시 조회. 목록 조회도 고정 예약 생성을 수행하므로 운영 점검용으로 무심코 호출하지 않는다.
+
 ## 기존 시제품과 달라진 점
 
 기존 HTML 시제품의 `localStorage`와 소스 내 고정 데이터는 운영 데이터로 사용하지 않습니다. 현재 첫 화면은 `app/page.tsx`에서 실제 React 앱을 렌더링하고, 모든 운영 데이터는 `/api/v1/*`를 통해 D1 데이터베이스에서 읽고 씁니다. 기존 `public/prototype`은 사진 등 원본 자산 보관용이며 앱 실행을 담당하지 않습니다.
@@ -11,9 +37,9 @@
 - 데이터: 23개 관계형 테이블, 외래키와 중복 방지 인덱스
 - 예약: 한 SQL 문장 안에서 마지막 정원을 재확인하여 참가/대기 처리
 - 미디어: R2 객체 저장소, JPG·PNG·WEBP와 8MB 제한
-- 기록: 모든 생성·수정·삭제·승인·반려를 `audit_logs`에 기록
+- 기록: 주요 변경은 `audit_logs`에 기록. 전체 경로 적용 여부는 재검토 문서 참조.
 
-## 동시 예약 보장
+## 일반 신청의 조건부 삽입 (복합 업무의 원자성은 별도 검증)
 
 `server/booking.ts`의 `reserve()`는 화면에 보인 숫자를 신뢰하지 않습니다. 서버가 `INSERT ... SELECT ... WHERE confirmed_count < capacity`로 다시 확인합니다. 동시에 요청해도 한 명만 참가로 들어가며 다음 요청은 대기, 참가와 대기가 모두 차면 409 `SESSION_FULL`을 반환합니다.
 
@@ -40,4 +66,4 @@
 - 세 번째 신청자의 만석 거절
 - 참가 취소 시 대기자 자동 승급
 - 공지사항 생성·수정·삭제
-- 모든 변경의 감사 기록
+- 감사 목록이 비어 있지 않은지 확인(모든 변경과의 일대일 대조는 아님)
