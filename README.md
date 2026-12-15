@@ -1,6 +1,10 @@
 # 슬로우 트레인 태권도
 
-정원 6명 수업의 고정회원·신규회원·보강회원 예약을 하나의 데이터베이스에서 관리하는 풀스택 앱입니다.
+정원 6명 수업의 고정회원·신규회원·보강회원 예약을 같은 DB로 관리하기 위한 **풀스택 프로토타입**입니다. 실제 회원 데이터는 넣지 마세요.
+
+[비로그인 체험판](https://kimjm9312.github.io/slow-train-taekwondo-preview/)은 루트 `index.html`입니다. 데모 날짜와 기기별 저장을 사용하며 아래 서버 앱과 동기화되지 않습니다. GitHub Pages는 main 루트에서 배포되므로 병합 전 배포 승인도 필요합니다.
+
+문서 순서: [작업 지침](AGENTS.md) → [요구사항](docs/REQUIREMENTS.md) → [49개 기능](docs/FEATURE-MATRIX.md) → [재검토·수정 우선순위](docs/REVIEW-2026-12-16.md) → [개발 인계](docs/DEVELOPER-HANDOFF.md) → [운영·복구](docs/OPERATIONS.md).
 
 ## 구성
 
@@ -13,34 +17,32 @@
 
 ## 로컬 실행
 
+Node ≥22.13, pnpm 워크스페이스. 새 로컬 환경에서만 실행합니다. 초기 스키마는 저장소에 있으므로 생성 명령은 스키마 변경 시에만 사용합니다. 통합 시험은 전용 로컬 서버가 떠 있어야 하며 데이터를 변경합니다.
+
 ```powershell
-pnpm install
-pnpm db:generate
+pnpm install --frozen-lockfile
 node node_modules/wrangler/bin/wrangler.js d1 migrations apply site-creator-d1 --local
 node node_modules/vinext/dist/cli.js dev
 ```
 
 웹: `http://localhost:3000`
 
-### 테스트 계정
+### 로컬 전용 계정
 
-- 일반회원: `slowtrain_parent` / `1234`
-- 관리자: `admin` / `1234`
-
-운영 전에는 반드시 초기 비밀번호를 변경해야 합니다.
+격리된 개발 DB에서만 `server/bootstrap.ts`의 시드와 `tests/api.integration.mjs`의 테스트 전제를 확인합니다. 공개된 예시 인증값은 실제 인증에 사용하지 마세요. 운영 전 계정 분리 및 기존 자격 증명 폐기가 필요합니다.
 
 ## 검증
 
 ```powershell
 node node_modules/typescript/bin/tsc --noEmit
-node mobile/node_modules/typescript/bin/tsc --noEmit
+node mobile/node_modules/typescript/bin/tsc -p mobile/tsconfig.json --noEmit
 node node_modules/vinext/dist/cli.js build
 node tests/api.integration.mjs
 ```
 
 ## 모바일 앱
 
-`mobile/.env.example`을 `.env`로 복사하고 배포된 API 주소를 입력한 뒤 Expo/EAS로 Android·iOS 빌드를 생성합니다. 모바일 인증 토큰은 `expo-secure-store`에 저장되며, 서버는 웹의 HttpOnly 쿠키와 모바일의 Bearer 토큰을 모두 지원합니다.
+`mobile/.env`에 `EXPO_PUBLIC_API_BASE_URL`을 설정하고(운영 문서 참고) Expo/EAS로 Android·iOS 빌드를 생성합니다. 모바일 인증 토큰은 `expo-secure-store`에 저장되며, 서버는 웹의 HttpOnly 쿠키와 모바일의 Bearer 토큰을 모두 지원합니다.
 
 ## 외부 서비스 연결 필요
 
