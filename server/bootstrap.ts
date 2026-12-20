@@ -4,7 +4,8 @@ import { hashPassword } from "./auth";
 let bootstrapPromise: Promise<void> | null = null;
 
 export function ensureBootstrap() {
-  bootstrapPromise ??= seed();
+  if(!import.meta.env.DEV) return Promise.resolve();
+  bootstrapPromise ??= seed().catch(error=>{ bootstrapPromise=null; throw error; });
   return bootstrapPromise;
 }
 
@@ -17,7 +18,7 @@ async function seed() {
   const statements = [
     d1().prepare("INSERT INTO users(id,username,password_hash,role,name,phone) VALUES(?,?,?,?,?,?)").bind("usr_admin", "admin", adminHash, "admin", "슬로우 트레인 관리자", "010-0000-0000"),
     d1().prepare("INSERT INTO users(id,username,password_hash,role,name,phone) VALUES(?,?,?,?,?,?)").bind("usr_parent", "slowtrain_parent", parentHash, "parent", "김보호자", "010-1234-5678"),
-    d1().prepare("INSERT INTO children(id,parent_id,name,age_group,notes) VALUES(?,?,?,?,?)").bind("child_hajun", "usr_parent", "김하준", "초등 3·4학년", ""),
+    d1().prepare("INSERT INTO children(id,parent_id,name,age_group,notes,birth_year) VALUES(?,?,?,?,?,?)").bind("child_hajun", "usr_parent", "김하준", "초등 3·4학년", "",new Date().getUTCFullYear()-9),
     d1().prepare("INSERT INTO notification_settings(user_id) VALUES(?)").bind("usr_admin"),
     d1().prepare("INSERT INTO notification_settings(user_id) VALUES(?)").bind("usr_parent"),
     d1().prepare("INSERT INTO notices(id,category,title,content,is_pinned) VALUES(?,?,?,?,?)").bind("notice_welcome", "안내", "수업 예약·변경 이용 방법", "신청은 수업 1시간 전, 변경·취소는 3시간 전까지 가능합니다.", 1),
@@ -37,11 +38,11 @@ async function seed() {
   ];
 
   const slots = ["14:00", "15:00", "16:00", "17:00", "18:00", "19:00"];
-  const today = new Date();
+  const today = new Date(new Date(Date.now()+32400000).toISOString().slice(0,10));
   for (let offset = 0; offset < 21; offset += 1) {
     const date = new Date(today);
-    date.setDate(today.getDate() + offset);
-    const weekday = date.getDay();
+    date.setUTCDate(today.getUTCDate() + offset);
+    const weekday = date.getUTCDay();
     if (weekday === 0 || weekday === 6) continue;
     const sessionDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
     for (const startTime of slots) {
@@ -49,7 +50,5 @@ async function seed() {
       statements.push(d1().prepare("INSERT INTO class_sessions(id,session_date,start_time,end_time,title,capacity,wait_capacity,status) VALUES(?,?,?,?,?,?,?,?)").bind(`class_${sessionDate}_${startTime.replace(":", "")}`, sessionDate, startTime, endTime, "발달 태권도", 6, 1, "open"));
     }
   }
-  for (let index = 0; index < statements.length; index += 50) {
-    await d1().batch(statements.slice(index, index + 50));
-  }
+  await d1().batch(statements);
 }
