@@ -51,6 +51,7 @@ export const children = sqliteTable("children", {
   id: text("id").primaryKey(),
   parentId: text("parent_id").notNull().references(() => users.id, { onDelete: "cascade" }),
   name: text("name").notNull(),
+  birthYear: integer("birth_year"),
   ageGroup: text("age_group").notNull(),
   notes: text("notes").notNull().default(""),
   status: text("status", { enum: ["active", "inactive"] }).notNull().default("active"),
@@ -82,12 +83,13 @@ export const reservations = sqliteTable("reservations", {
   startTime: text("start_time").notNull(),
   bookingType: text("booking_type", { enum: ["fixed", "regular", "makeup", "admin"] }).notNull(),
   status: text("status", { enum: ["confirmed", "waiting", "cancelled", "attended", "absent"] }).notNull(),
+  attendedAt: text("attended_at"),
   waitPosition: integer("wait_position"),
   cancelledAt: text("cancelled_at"),
   ...timestamps,
 }, (table) => [
-  uniqueIndex("idx_reservations_session_child").on(table.sessionId, table.childId),
-  uniqueIndex("idx_reservations_child_datetime").on(table.childId, table.sessionDate, table.startTime),
+  uniqueIndex("idx_reservations_session_child").on(table.sessionId, table.childId).where(sql`status <> 'cancelled'`),
+  uniqueIndex("idx_reservations_child_datetime").on(table.childId, table.sessionDate, table.startTime).where(sql`status IN ('confirmed','waiting')`),
   index("idx_reservations_session_status").on(table.sessionId, table.status, table.createdAt),
   index("idx_reservations_child_status").on(table.childId, table.status),
 ]);
@@ -100,7 +102,7 @@ export const fixedSchedules = sqliteTable("fixed_schedules", {
   active: integer("active", { mode: "boolean" }).notNull().default(true),
   ...timestamps,
 }, (table) => [
-  uniqueIndex("idx_fixed_schedules_child_weekday").on(table.childId, table.weekday),
+  uniqueIndex("idx_fixed_schedules_child_weekday").on(table.childId, table.weekday).where(sql`active = 1`),
   index("idx_fixed_schedules_weekday_time").on(table.weekday, table.startTime, table.active),
 ]);
 
@@ -137,7 +139,9 @@ export const makeupTickets = sqliteTable("makeup_tickets", {
   usedReservationId: text("used_reservation_id").references(() => reservations.id),
   issuedBy: text("issued_by").references(() => users.id),
   ...timestamps,
-}, (table) => [index("idx_makeup_child_status_expiry").on(table.childId, table.status, table.expiresAt)]);
+}, (table) => [uniqueIndex("idx_ticket_origin").on(table.sourceType,table.sourceId).where(sql`source_type IN ('absence','center_cancel')`),
+  uniqueIndex("idx_ticket_use").on(table.usedReservationId),
+  index("idx_makeup_child_status_expiry").on(table.childId, table.status, table.expiresAt)]);
 
 export const notices = sqliteTable("notices", {
   id: text("id").primaryKey(),
@@ -272,3 +276,17 @@ export const auditLogs = sqliteTable("audit_logs", {
   index("idx_audit_resource_created").on(table.resource, table.createdAt),
   index("idx_audit_actor_created").on(table.actorId, table.createdAt),
 ]);
+
+export const lessonNotes = sqliteTable("lesson_notes", {
+  reservationId: text("reservation_id").primaryKey().references(() => reservations.id),
+  authorId: text("author_id").notNull().references(() => users.id),
+  body: text("body").notNull(),
+  version: integer("version").notNull().default(1),
+  ...timestamps,
+});
+
+// A failed predicate inserts NULL and makes the entire D1 batch roll back.
+// Successful writes never insert a row here.
+export const writeGuards = sqliteTable("write_guards", {
+  condition: text("condition").notNull(),
+});
