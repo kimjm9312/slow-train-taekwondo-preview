@@ -33,12 +33,12 @@ export async function listSessions(from: string, to: string, childId?: string) {
 export async function materializeFixedReservations(from: string, to: string, onlySessionId?: string) {
   const rows = await many<{ sessionId: string; childId: string; sessionDate: string; startTime: string }>(`SELECT s.id AS sessionId,f.child_id AS childId,s.session_date AS sessionDate,s.start_time AS startTime
     FROM class_sessions s JOIN fixed_schedules f ON f.active=1 AND f.start_time=s.start_time AND f.weekday=CAST(strftime('%w',s.session_date) AS INTEGER)
-    JOIN children c ON c.id=f.child_id AND c.status='active' WHERE s.session_date BETWEEN ? AND ? AND s.status='open' AND ${unrestricted} AND ${noOverlap} ${onlySessionId ? "AND s.id=?" : ""}
+    JOIN children c ON c.id=f.child_id AND c.status='active' WHERE s.session_date BETWEEN ? AND ? AND ${starts}>julianday('now') AND s.status='open' AND ${unrestricted} AND ${noOverlap} ${onlySessionId ? "AND s.id=?" : ""}
     AND NOT EXISTS(SELECT 1 FROM reservations r WHERE r.session_id=s.id AND r.child_id=f.child_id) ORDER BY s.session_date,s.start_time,f.created_at`, from, to, ...(onlySessionId ? [onlySessionId] : []));
   for (const row of rows) {
     await run(`INSERT INTO reservations(id,session_id,child_id,session_date,start_time,booking_type,status)
       SELECT ?,s.id,c.id,s.session_date,s.start_time,'fixed','confirmed' FROM class_sessions s JOIN children c ON c.id=?
-      WHERE s.session_date=? AND s.start_time=? AND s.id=? AND s.status='open' AND ${unrestricted} AND ${noOverlap}
+      WHERE s.session_date=? AND s.start_time=? AND s.id=? AND ${starts}>julianday('now') AND s.status='open' AND ${unrestricted} AND ${noOverlap}
       AND EXISTS(SELECT 1 FROM fixed_schedules f WHERE f.child_id=c.id AND f.active=1 AND f.start_time=s.start_time AND f.weekday=CAST(strftime('%w',s.session_date) AS INTEGER))
       AND (SELECT COUNT(*) FROM reservations r WHERE r.session_id=s.id AND r.status='confirmed')<s.capacity
       AND NOT EXISTS(SELECT 1 FROM reservations r WHERE r.session_id=s.id AND r.child_id=?)`, newId("res"), row.childId, row.sessionDate, row.startTime, row.sessionId, row.childId);
@@ -74,7 +74,7 @@ export async function cancelReservation(user: AuthUser, reservationId: string) {
   if(!await ownsChild(user,row.child_id)) throw new ApiError(403,"취소 권한이 없습니다.","FORBIDDEN");
   if(user.role!=="admin" && (row.booking_type==="fixed" || minutesUntil(row)<=row.change_closes_minutes))
     throw new ApiError(409,"고정수업은 결석 신청을 이용하거나 변경 마감을 확인해 주세요.","CHANGE_CLOSED");
-  const result=await atomic([
+  await atomic([
     stmt(`UPDATE reservations SET status='cancelled',cancelled_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP
       WHERE id=? AND status IN ('confirmed','waiting') AND attended_at IS NULL
       AND EXISTS(SELECT 1 FROM class_sessions s WHERE s.id=reservations.session_id AND s.status<>'cancelled'
@@ -83,7 +83,7 @@ export async function cancelReservation(user: AuthUser, reservationId: string) {
       used_reservation_id=NULL,updated_at=CURRENT_TIMESTAMP WHERE used_reservation_id=? AND status='reserved'`,reservationId),
     promote(row.id)
   ]);
-  return {cancelled:true,promotedChildId:(result[3]?.results[0] as {child_id:string}|undefined)?.child_id??null};
+  return {cancelled:true};
 }
 
 export function planEntries(times: Record<string, string>) {

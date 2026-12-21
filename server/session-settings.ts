@@ -11,7 +11,7 @@ export type Settings = {
 
 export function validate(v: Settings) {
   const clock=/^([01]\d|2[0-3]):[0-5]\d$/;
-  if(!/^\d{4}-\d{2}-\d{2}$/.test(v.sessionDate)||!Number.isFinite(Date.parse(v.sessionDate))
+  if([v.sessionDate,v.startTime,v.endTime,v.title].some(field=>typeof field!=="string") || !/^\d{4}-\d{2}-\d{2}$/.test(v.sessionDate)||!Number.isFinite(Date.parse(v.sessionDate))
     || new Date(v.sessionDate).toISOString().slice(0,10)!==v.sessionDate
     || !clock.test(v.startTime)|| !clock.test(v.endTime)|| v.startTime>=v.endTime
     || !["open","closed","cancelled"].includes(v.status)|| !v.title.trim())
@@ -30,6 +30,7 @@ export async function updateSession(id:string,actor:string,body:Partial<Settings
   validate(v);
   if(old.status==="cancelled") throw new ApiError(409,"휴강 보상이 처리된 수업입니다.");
   const move=old.sessionDate!==v.sessionDate||old.startTime!==v.startTime||old.endTime!==v.endTime;
+  if(move && v.status==="cancelled") throw new ApiError(400,"시간 변경과 휴강은 따로 처리해 주세요.");
   const steps=[
     guard(`EXISTS(SELECT 1 FROM class_sessions s WHERE s.id=? AND session_date=? AND start_time=? AND end_time=?
       AND title=? AND capacity=? AND wait_capacity=? AND status=? AND booking_closes_minutes=? AND change_closes_minutes=?

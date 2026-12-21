@@ -6,7 +6,7 @@ import { one } from "../../../../../../server/database";
 import { ApiError, handleApiError, jsonBody, ok, requiredText } from "../../../../../../server/http";
 
 export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
-  try { await requireAdmin(request); const { id } = await context.params; return ok({ roster:await roster(id) }); }
+  try { await requireAdmin(request); const { id } = await context.params; return ok({ roster:await roster(id) },{headers:{"Cache-Control":"private, no-store"}}); }
   catch (error) { return handleApiError(error); }
 }
 
