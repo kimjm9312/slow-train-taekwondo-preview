@@ -54,3 +54,4 @@ next-env.d.ts
 /public/prototype/*.js
 /public/prototype/*.css
 /public/prototype/index.html
+/mobile/.expo/
