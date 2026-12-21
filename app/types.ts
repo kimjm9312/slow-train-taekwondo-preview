@@ -13,6 +13,7 @@ export type User = {
 export type Child = {
   id: string;
   name: string;
+  birthYear?:number|null;
   ageGroup: string;
   notes?: string;
   status: string;
