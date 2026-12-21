@@ -13,6 +13,8 @@ const isCodexSeatbeltSandbox = process.env.CODEX_SANDBOX === "seatbelt";
 
 const localBindingConfig = {
   main: "./worker/index.ts",
+  // The repository root also contains the independent GitHub Pages demo.
+  assets: { binding: "ASSETS", run_worker_first: ["/"] },
   compatibility_flags: ["nodejs_compat"],
   d1_databases: d1
     ? [
