@@ -14,7 +14,7 @@
 1. 새 경로에 저장소를 복제하고 검토할 커밋을 고정한다. [README](../README.md) 순서대로 워크스페이스 전체를 설치한다. Node 요구 버전은 package.json 참조. 점검 환경 Node 24.24.0, pnpm 11.25.0. pnpm-lock.yaml을 보존한다. 사설 서버 키는 필요하지 않은 로컬 모드부터 시작한다.
 2. wrangler.jsonc의 site-creator-d1, site-creator-r2가 **로컬**인지 확인한다. 운영 식별자를 임의로 넣지 않는다. 초기 SQL을 --local로 적용한다. 개발 서버가 출력한 실제 포트와 초기 로그인, 두 번째 호출, 6개 평일 시간대를 확인한다. Windows에서는 package.json의 셸 변수 문법 대신 README의 Node 명령을 사용한다.
 3. 모바일 설정 예시: 무시되는 `mobile/.env`에 `EXPO_PUBLIC_API_BASE_URL=https://staging.example.invalid` (예시 주소를 기기에서 도달 가능한 격리 API 원점으로 교체, /api/v1 제외). 공개 변수이므로 키 금지. 저장소 루트에서 `pnpm --dir mobile start`. 실기기에서 localhost는 PC가 아니다. 네이티브 빌드에는 플랫폼별 SDK·서명 및 별도 검증이 필요하다.
-4. 양쪽 타입 검사 → `pnpm lint` → 웹 빌드 → API 시험. 개발 서버와 빌드는 별도 경로에서 실행하거나 순차 처리한다. PowerShell 별도 창에서 `$env:TEST_BASE_URL = 'http://localhost:3000'`을 실제 격리 서버 포트로 지정하고 `node tests/api.integration.mjs` 실행. 가입자·예약·대화·감사 등 데이터가 변할 수 있어 운영 서버나 기존 업무 DB로 실행하지 않는다. 현재 tests/rendered-html.test.mjs는 스타터 기대값으로 제품 판정에 부적합하다.
+4. 양쪽 타입 검사 → `pnpm lint` → 웹 빌드 → API 시험. 개발 서버와 빌드는 별도 경로에서 실행하거나 순차 처리한다. PowerShell 별도 창에서 `$env:TEST_BASE_URL = 'http://localhost:3000'`을 실제 격리 서버 포트로 지정하고 `node tests/api.integration.mjs` 실행. 가입자·예약·대화·감사 등 데이터가 변할 수 있어 운영 서버나 기존 업무 DB로 실행하지 않는다. 서버 실행 중 node --test tests/rendered-html.test.mjs로 서버 앱이 정적 화면 대신 열리는지도 검증한다.
 5. 시험 기록에는 커밋, OS·브라우저·SDK, 성공/실패와 재현 조건, 잔여 위험만 남긴다. 원본 응답·쿠키·토큰·아동 정보·화면 캡처는 공개 PR에 첨부하지 않는다. 새 개발자에게 복제부터 재검증을 맡긴다.
 
 ## 변경 및 배포 절차 (실행 전 별도 승인)
@@ -29,3 +29,7 @@
 - 변경 전 쓰기를 조정하고 DB 일관 시점, SQL 버전, 미디어 파일 목록·사본, 배포 식별자, 설정 이름을 한 세트로 암호화해 별도 보관한다. 복구 허용시간·데이터 손실 한도·삭제 주기·접근자를 소유자와 확정한다. 이번 작업에서 백업이나 운영 데이터 조회를 실행하지 않았다.
 - 복구 연습: 별도 DB·버킷에 복원 → 테이블·외래키·가족별 소유권·활성 좌석·보강권·사진 참조 대조 → 스테이징에서 구/신 버전 호환성 확인 → 승인 후 전환. 급한 장애는 쓰기 제한과 직전 호환 버전 복귀를 우선하고 불일치 시 데이터 복구 및 이후 변경분 대조를 진행한다. Pages는 이전 정상본 복원 PR도 승인 대상이다. 강제 푸시·운영 DB 초기화 금지.
 - 실제 비밀 유출 시 공개 전파를 멈추고 권한 회수·교체, 세션 무효화, 접근기록 보존, 영향 평가 및 통지 검토를 한다. 이력 정리는 별도 승인과 협업자 조율 후 진행한다([GitHub 지침](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository)). 계정·자녀·사진·문의·감사 로그별 수집 최소화, 보호자 동의, 접근·보유·파기 및 사고 대응은 운영 전 별도 검토한다.
+
+## 출결 전환 점검 (아직 운영 미적용)
+
+개발 DB는 0000 → 0001_attendance 순서. 운영 전 별도 승인 후 쓰기 중단, 직전 서버 버전과 복구 가능한 DB 사본 확보, 격리 복제본에 먼저 적용. 기존 absence/center_cancel의 (source_type,source_id), 사용 예약 ID 중복 및 이전 상태(attended/no_show)와 예약·보강권 수를 확인한다. 중복이나 유실이 있으면 자동 삭제하지 말고 전환 중지. 과거 attended는 updated_at을 대체 시각으로 사용하므로 실제 출석 시각과 구분한다. 변경 후 건수·권리 합계·조회 권한·신청부터 출석 정정까지 재검증. 오류 시 쓰기 중단 상태로 신규 기록 분리, 승인된 직전 DB와 앱을 함께 복구하고 대조 후 재개한다. 개발 계정·시드와 사용자 사진이 포함된 DB를 실서비스로 복제하지 않는다.

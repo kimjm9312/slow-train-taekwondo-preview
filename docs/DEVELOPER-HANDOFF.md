@@ -67,3 +67,11 @@
 - 참가 취소 시 대기자 자동 승급
 - 공지사항 생성·수정·삭제
 - 감사 목록이 비어 있지 않은지 확인(모든 변경과의 일대일 대조는 아님)
+
+## 2026-12-21 후속 인계 — 출결과 보강
+
+- 웹 app/features/attendance.tsx → shared/attendance.ts ← mobile/src/screens/AdminScreen.tsx. 관리자는 날짜 → 회차 → 원생, 또는 원생 탭 → 전체/월별 메모. 모바일 수업 설정에는 기존 주간 개폐 목록도 유지한다.
+- /api/v1/sessions/:id/roster GET 명단, POST 추가, DELETE 제외, PATCH {reservationId,action,targetSessionId?}. action=present/absent/pending/schedule/undo. schedule은 목표 회차 필수. pending은 운영진이 보강을 인정하고 날짜만 미정인 상태로, 보호자 기타 사유 승인 대기와 다르다.
+- /api/v1/sessions/:id/notes PUT {reservationId,version,body}, DELETE {reservationId,version}. 최초 0, 수정은 읽은 버전 사용. 다른 변경과 충돌 시 409, 명단 재조회. /api/v1/children/:id/notes GET은 관리자만. 생년은 children.birth_year. 텍스트는 lesson_notes에만 두고 감사 기록에는 식별자와 행위만 남긴다.
+- server/attendance.ts → reservations → absences → makeup_tickets.source_id → used_reservation_id → reservations.attended_at. 휴강 출처는 원예약 ID. 원결석에는 예약 여부, 보강 회차에는 출석 여부를 별도로 표시한다. server/seats.ts와 atomic.ts에서 좌석과 보강권 선점을 같은 D1 batch로 처리하고 write_guards 제약 위반 시 롤백한다. server/session-settings.ts에서 일정 충돌과 축소·휴강을 검사한다.
+- 이전 문서의 구현 시점과 차이는 [후속 검토](REVIEW-2026-12-21.md) 참조.
