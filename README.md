@@ -6,6 +6,8 @@
 
 문서 순서: [작업 지침](AGENTS.md) → [요구사항](docs/REQUIREMENTS.md) → [49개 기능](docs/FEATURE-MATRIX.md) → [재검토·수정 우선순위](docs/REVIEW-2026-12-16.md) → [개발 인계](docs/DEVELOPER-HANDOFF.md) → [운영·복구](docs/OPERATIONS.md).
 
+출결·보강 최신 변경: [운영 흐름과 검증 결과](docs/REVIEW-2026-12-21.md). 아래 서버 앱 기준이며 위 체험판에 반영된 내용이 아닙니다.
+
 ## 구성
 
 - `app/`: 부모용·관리자용 설치형 웹앱(PWA)과 REST API
@@ -33,10 +35,14 @@ node node_modules/vinext/dist/cli.js dev
 
 ## 검증
 
+회귀 시험은 Node 24 권장. 개발 서버를 멈추고 `pnpm lint`, `pnpm test`를 실행합니다. 아래 빌드까지 마친 뒤 로컬 서버를 다시 열어 통합 시험을 실행합니다.
+
 ```powershell
 node node_modules/typescript/bin/tsc --noEmit
 node mobile/node_modules/typescript/bin/tsc -p mobile/tsconfig.json --noEmit
 node node_modules/vinext/dist/cli.js build
+$env:TEST_BASE_URL = "http://localhost:3000"
+node --test tests/rendered-html.test.mjs
 node tests/api.integration.mjs
 ```
 

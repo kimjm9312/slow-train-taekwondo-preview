@@ -1,6 +1,8 @@
 import type { AuthUser } from "./auth";
 import { ownsChild } from "./auth";
-import { d1, many, one, run } from "./database";
+import { atomic, changed, guard, stmt } from "./atomic";
+import { bookable, noOverlap, promote, queue, seats, starts, unrestricted, claimSeat } from "./seats";
+import { many, one, run } from "./database";
 import { ApiError } from "./http";
 import { newId } from "./ids";
 
@@ -31,11 +33,13 @@ export async function listSessions(from: string, to: string, childId?: string) {
 export async function materializeFixedReservations(from: string, to: string, onlySessionId?: string) {
   const rows = await many<{ sessionId: string; childId: string; sessionDate: string; startTime: string }>(`SELECT s.id AS sessionId,f.child_id AS childId,s.session_date AS sessionDate,s.start_time AS startTime
     FROM class_sessions s JOIN fixed_schedules f ON f.active=1 AND f.start_time=s.start_time AND f.weekday=CAST(strftime('%w',s.session_date) AS INTEGER)
-    WHERE s.session_date BETWEEN ? AND ? AND s.status='open' ${onlySessionId ? "AND s.id=?" : ""}
+    JOIN children c ON c.id=f.child_id AND c.status='active' WHERE s.session_date BETWEEN ? AND ? AND ${starts}>julianday('now') AND s.status='open' AND ${unrestricted} AND ${noOverlap} ${onlySessionId ? "AND s.id=?" : ""}
     AND NOT EXISTS(SELECT 1 FROM reservations r WHERE r.session_id=s.id AND r.child_id=f.child_id) ORDER BY s.session_date,s.start_time,f.created_at`, from, to, ...(onlySessionId ? [onlySessionId] : []));
   for (const row of rows) {
     await run(`INSERT INTO reservations(id,session_id,child_id,session_date,start_time,booking_type,status)
-      SELECT ?,s.id,?,?,?,'fixed','confirmed' FROM class_sessions s WHERE s.id=? AND s.status='open'
+      SELECT ?,s.id,c.id,s.session_date,s.start_time,'fixed','confirmed' FROM class_sessions s JOIN children c ON c.id=?
+      WHERE s.session_date=? AND s.start_time=? AND s.id=? AND ${starts}>julianday('now') AND s.status='open' AND ${unrestricted} AND ${noOverlap}
+      AND EXISTS(SELECT 1 FROM fixed_schedules f WHERE f.child_id=c.id AND f.active=1 AND f.start_time=s.start_time AND f.weekday=CAST(strftime('%w',s.session_date) AS INTEGER))
       AND (SELECT COUNT(*) FROM reservations r WHERE r.session_id=s.id AND r.status='confirmed')<s.capacity
       AND NOT EXISTS(SELECT 1 FROM reservations r WHERE r.session_id=s.id AND r.child_id=?)`, newId("res"), row.childId, row.sessionDate, row.startTime, row.sessionId, row.childId);
   }
@@ -49,62 +53,78 @@ export async function reserve(user: AuthUser, input: { sessionId: string; childI
   if (await one("SELECT id FROM restrictions WHERE child_id=? AND active=1 AND (session_id IS NULL OR session_id=?)", input.childId, input.sessionId)) throw new ApiError(403, "이 수업은 신청이 제한되어 있습니다.", "BOOKING_RESTRICTED");
   if (await one("SELECT id FROM reservations WHERE child_id=? AND session_date=? AND start_time=? AND status IN ('confirmed','waiting')", input.childId, session.session_date, session.start_time)) throw new ApiError(409, "같은 시간에 이미 신청한 수업이 있습니다.", "DUPLICATE_TIME");
 
-  let ticket: { id: string } | null = null;
-  if (input.bookingType === "makeup") {
-    ticket = input.makeupTicketId ? await one<{ id: string }>("SELECT id FROM makeup_tickets WHERE id=? AND child_id=? AND status='available' AND expires_at>=CURRENT_TIMESTAMP", input.makeupTicketId, input.childId) : await one<{ id: string }>("SELECT id FROM makeup_tickets WHERE child_id=? AND status='available' AND expires_at>=CURRENT_TIMESTAMP ORDER BY expires_at LIMIT 1", input.childId);
-    if (!ticket) throw new ApiError(409, "사용 가능한 보강권이 없습니다.", "NO_MAKEUP_TICKET");
+  await materializeFixedReservations(session.session_date,session.session_date,session.id);
+  let ticket: { id:string } | null = null;
+  if(input.bookingType==="makeup") {
+    ticket=await one<{id:string}>(`SELECT id FROM makeup_tickets WHERE child_id=? AND status='available'
+      AND julianday(expires_at)>=julianday(?) AND (? IS NULL OR id=?) ORDER BY julianday(expires_at) LIMIT 1`,
+      input.childId,new Date(sessionAt(session)).toISOString(),input.makeupTicketId??null,input.makeupTicketId??null);
+    if(!ticket) throw new ApiError(409,"수업일에 사용할 보강권이 없습니다.","NO_MAKEUP_TICKET");
   }
-
-  await run("DELETE FROM reservations WHERE session_id=? AND child_id=? AND status='cancelled'", input.sessionId, input.childId);
-  const reservationId = newId("res");
-  const confirmed = await run(`INSERT INTO reservations(id,session_id,child_id,session_date,start_time,booking_type,status)
-    SELECT ?,s.id,?,?,?,?,'confirmed' FROM class_sessions s WHERE s.id=? AND s.status='open'
-    AND (SELECT COUNT(*) FROM reservations r WHERE r.session_id=s.id AND r.status='confirmed')<s.capacity`,
-    reservationId, input.childId, session.session_date, session.start_time, input.bookingType, input.sessionId);
-
-  let status: "confirmed" | "waiting" = "confirmed";
-  if ((confirmed.meta.changes ?? 0) === 0) {
-    status = "waiting";
-    const waiting = await run(`INSERT INTO reservations(id,session_id,child_id,session_date,start_time,booking_type,status,wait_position)
-      SELECT ?,s.id,?,?,?,?,'waiting',1 FROM class_sessions s WHERE s.id=? AND s.status='open'
-      AND (SELECT COUNT(*) FROM reservations r WHERE r.session_id=s.id AND r.status='waiting')<s.wait_capacity`,
-      reservationId, input.childId, session.session_date, session.start_time, input.bookingType, input.sessionId);
-    if ((waiting.meta.changes ?? 0) === 0) throw new ApiError(409, "참가와 대기 정원이 모두 찼습니다.", "SESSION_FULL");
-  }
-  if (ticket) await run("UPDATE makeup_tickets SET status='reserved',used_reservation_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=?", reservationId, ticket.id);
-  return { id: reservationId, sessionId: input.sessionId, childId: input.childId, bookingType: input.bookingType, status, makeupTicketId: ticket?.id ?? null };
+  const id=newId("res");
+  await atomic(claimSeat(id,session.id,input.childId,ticket?.id),"정원·중복 일정·보강권 상태를 확인해 주세요.");
+  const row=await one<{status:string}>("SELECT status FROM reservations WHERE id=?",id);
+  return { id,sessionId:session.id,childId:input.childId,bookingType:input.bookingType,status:row?.status,makeupTicketId:ticket?.id??null };
 }
 
 export async function cancelReservation(user: AuthUser, reservationId: string) {
-  const row = await one<ClassSession & { child_id: string; booking_type: string; status: string; session_id: string }>(`SELECT s.*,r.child_id,r.booking_type,r.status,r.session_id FROM reservations r JOIN class_sessions s ON s.id=r.session_id WHERE r.id=?`, reservationId);
-  if (!row) throw new ApiError(404, "예약을 찾을 수 없습니다.", "NOT_FOUND");
-  if (!(await ownsChild(user, row.child_id))) throw new ApiError(403, "예약을 취소할 권한이 없습니다.", "FORBIDDEN");
-  if (!['confirmed','waiting'].includes(row.status)) throw new ApiError(409, "취소할 수 없는 예약입니다.", "INVALID_RESERVATION_STATUS");
-  if (user.role !== "admin" && minutesUntil(row) <= row.change_closes_minutes) throw new ApiError(409, "변경·취소 시간이 마감되었습니다.", "CHANGE_CLOSED");
-
-  await run("UPDATE reservations SET status='cancelled',cancelled_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?", reservationId);
-  if (row.booking_type === "makeup") await run("UPDATE makeup_tickets SET status='available',used_reservation_id=NULL,updated_at=CURRENT_TIMESTAMP WHERE used_reservation_id=? AND expires_at>=CURRENT_TIMESTAMP", reservationId);
-  let promoted: { id: string; child_id: string } | null = null;
-  if (row.status === "confirmed") {
-    promoted = await one<{ id: string; child_id: string }>("SELECT id,child_id FROM reservations WHERE session_id=? AND status='waiting' ORDER BY created_at LIMIT 1", row.session_id);
-    if (promoted) await run(`UPDATE reservations SET status='confirmed',wait_position=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=?
-      AND (SELECT COUNT(*) FROM reservations WHERE session_id=? AND status='confirmed')<(SELECT capacity FROM class_sessions WHERE id=?)`, promoted.id, row.session_id, row.session_id);
-  }
-  return { cancelled: true, promotedChildId: promoted?.child_id ?? null };
+  const row=await one<ClassSession & { child_id:string; booking_type:string; seat:string }>(
+    "SELECT s.*,r.child_id,r.booking_type,r.status AS seat FROM reservations r JOIN class_sessions s ON s.id=r.session_id WHERE r.id=?",reservationId);
+  if(!row) throw new ApiError(404,"예약을 찾을 수 없습니다.","NOT_FOUND");
+  if(!await ownsChild(user,row.child_id)) throw new ApiError(403,"취소 권한이 없습니다.","FORBIDDEN");
+  if(user.role!=="admin" && (row.booking_type==="fixed" || minutesUntil(row)<=row.change_closes_minutes))
+    throw new ApiError(409,"고정수업은 결석 신청을 이용하거나 변경 마감을 확인해 주세요.","CHANGE_CLOSED");
+  await atomic([
+    stmt(`UPDATE reservations SET status='cancelled',cancelled_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP
+      WHERE id=? AND status IN ('confirmed','waiting') AND attended_at IS NULL
+      AND EXISTS(SELECT 1 FROM class_sessions s WHERE s.id=reservations.session_id AND s.status<>'cancelled'
+        AND ${starts}>julianday('now')+CASE WHEN ?='admin' THEN 0 ELSE s.change_closes_minutes/1440.0 END)`,reservationId,user.role),changed(),
+    stmt(`UPDATE makeup_tickets SET status=CASE WHEN julianday(expires_at)>julianday('now') THEN 'available' ELSE 'expired' END,
+      used_reservation_id=NULL,updated_at=CURRENT_TIMESTAMP WHERE used_reservation_id=? AND status='reserved'`,reservationId),
+    promote(row.id)
+  ]);
+  return {cancelled:true};
 }
 
-export async function replaceFixedSchedule(childId: string, times: Record<string, string>) {
-  const weekdayMap: Record<string, number> = { 월: 1, 화: 2, 수: 3, 목: 4, 금: 5 };
-  const entries = Object.entries(times).filter(([day, time]) => weekdayMap[day] && /^\d{2}:\d{2}$/.test(time));
-  if (![2, 3].includes(entries.length)) throw new ApiError(400, "고정수업은 주 2회 또는 주 3회만 가능합니다.", "INVALID_FIXED_PLAN");
-  for (const [day, time] of entries) {
-    const count = await one<{ count: number }>("SELECT COUNT(*) AS count FROM fixed_schedules WHERE weekday=? AND start_time=? AND active=1 AND child_id<>?", weekdayMap[day], time, childId);
-    if ((count?.count ?? 0) >= 6) throw new ApiError(409, `${day}요일 ${time} 수업의 고정 정원이 찼습니다.`, "FIXED_CAPACITY_FULL");
+export function planEntries(times: Record<string, string>) {
+  const days = ["일","월","화","수","목","금"];
+  const entries = Object.entries(times).map(([day,time])=>({ day, weekday: days.indexOf(day), time }));
+  if (!["24","135"].includes(entries.map(e=>e.weekday).sort().join("")) ||
+      entries.some(e=>typeof e.time!=="string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(e.time)))
+    throw new ApiError(400,"화·목 또는 월·수·금의 시간을 선택해 주세요.","INVALID_FIXED_PLAN");
+  return entries;
+}
+
+export async function replaceFixedSchedule(childId: string, times: Record<string, string>, review?: { id:string; actor:string }) {
+  const entries = planEntries(times);
+  const statements = [guard("EXISTS(SELECT 1 FROM children WHERE id=? AND status='active')",childId)];
+  if(review) statements.push(stmt("UPDATE fixed_schedule_requests SET status='approved',reviewed_by=?,reviewed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='pending'",review.actor,review.id),changed());
+  // Keep checked, cancelled and absent history. Replace future unchecked seats only.
+  statements.push(stmt(`UPDATE reservations SET status='cancelled',cancelled_at=CURRENT_TIMESTAMP
+    WHERE child_id=? AND booking_type='fixed' AND status='confirmed' AND attended_at IS NULL
+    AND session_id IN (SELECT s.id FROM class_sessions s WHERE ${starts}>julianday('now') AND s.status='open')
+    AND NOT EXISTS(SELECT 1 FROM lesson_notes n WHERE n.reservation_id=reservations.id)`,childId),
+    stmt("UPDATE fixed_schedules SET active=0,updated_at=CURRENT_TIMESTAMP WHERE child_id=? AND active=1",childId));
+  for(const {weekday,time} of entries) {
+    const match = `s.status='open' AND CAST(strftime('%w',s.session_date) AS INTEGER)=?
+      AND s.start_time=? AND ${starts}>julianday('now')`;
+    statements.push(
+      guard(`(SELECT COUNT(*) FROM fixed_schedules WHERE weekday=? AND start_time=? AND active=1)
+         < COALESCE((SELECT MIN(s.capacity) FROM class_sessions s WHERE ${match}),6)`,weekday,time,weekday,time),
+      stmt("INSERT INTO fixed_schedules(id,child_id,weekday,start_time) VALUES(?,?,?,?)",newId("fixed"),childId,weekday,time),
+      stmt(`INSERT INTO reservations(id,session_id,child_id,session_date,start_time,booking_type,status)
+        SELECT 'res_'||lower(hex(randomblob(16))),s.id,c.id,s.session_date,s.start_time,'fixed','confirmed'
+        FROM class_sessions s JOIN children c ON c.id=? WHERE ${match} AND ${unrestricted}
+        AND ${noOverlap} AND ${seats}<s.capacity
+        AND NOT EXISTS (SELECT 1 FROM reservations r WHERE r.session_id=s.id AND r.child_id=c.id AND r.status='absent')`,
+        childId,weekday,time),
+      guard(`NOT EXISTS(SELECT 1 FROM class_sessions s WHERE ${match} AND NOT EXISTS(
+        SELECT 1 FROM reservations r WHERE r.session_id=s.id AND r.child_id=? AND
+        (r.status='absent' OR (r.status='confirmed' AND r.booking_type='fixed'))))`,weekday,time,childId)
+    );
   }
-  await run("DELETE FROM reservations WHERE child_id=? AND booking_type='fixed' AND session_date>=date('now')", childId);
-  await run("UPDATE fixed_schedules SET active=0,updated_at=CURRENT_TIMESTAMP WHERE child_id=?", childId);
-  await d1().batch(entries.map(([day, time]) => d1().prepare("INSERT INTO fixed_schedules(id,child_id,weekday,start_time,active) VALUES(?,?,?,?,1)").bind(newId("fixed"), childId, weekdayMap[day], time)));
-  const from = new Date().toISOString().slice(0, 10), to = new Date(Date.now() + 370 * 86400000).toISOString().slice(0, 10);
-  await materializeFixedReservations(from, to);
-  return entries.map(([day, time]) => ({ day, weekday: weekdayMap[day], time }));
+  const affected=await many<{id:string}>(`SELECT s.id FROM class_sessions s JOIN reservations r ON r.session_id=s.id
+    WHERE r.child_id=? AND r.booking_type='fixed' AND r.status='confirmed' AND ${bookable} AND ${queue}>0`,childId);
+  await atomic([...statements,...affected.map(s=>promote(s.id))],"고정 수업에 빈자리가 없거나 일정이 겹칩니다. 기존 시간표를 유지했습니다.");
+  return entries;
 }

@@ -1,3 +1,4 @@
+import { validate } from "../../../../server/session-settings";
 import { audit } from "../../../../server/audit";
 import { ownsChild, requireAdmin, requireUser } from "../../../../server/auth";
 import { listSessions, materializeFixedReservations } from "../../../../server/booking";
@@ -18,7 +19,9 @@ export async function POST(request: Request) {
     const actor = await requireAdmin(request), body = await jsonBody<{ sessionDate?: string; startTime?: string; endTime?: string; title?: string; capacity?: number; waitCapacity?: number; status?: string; bookingClosesMinutes?: number; changeClosesMinutes?: number }>(request), id = newId("class");
     const setting = await one<{ value_json: string }>("SELECT value_json FROM app_settings WHERE key='booking_policy'"), policy = setting ? JSON.parse(setting.value_json) as Record<string, number> : {};
     const sessionDate = requiredText(body.sessionDate, "수업일"), startTime = requiredText(body.startTime, "시작 시간"), endTime = requiredText(body.endTime, "종료 시간"), capacity = Number(body.capacity ?? policy.capacity ?? 6), waitCapacity = Number(body.waitCapacity ?? policy.waitCapacity ?? 1), status = body.status === "closed" ? "closed" : "open", bookingClosesMinutes = Number(body.bookingClosesMinutes ?? policy.bookingClosesMinutes ?? 60), changeClosesMinutes = Number(body.changeClosesMinutes ?? policy.changeClosesMinutes ?? 180);
-    if (capacity < 1 || waitCapacity < 0) throw new ApiError(400, "정원 설정을 확인해주세요.", "INVALID_CAPACITY");
+    if(body.title!==undefined && typeof body.title!=="string") throw new ApiError(400,"수업명을 확인해 주세요.");
+    validate({sessionDate,startTime,endTime,title:body.title?.trim() || "발달 태권도",capacity,waitCapacity,status,bookingClosesMinutes,changeClosesMinutes});
+    if(body.status && !["open","closed"].includes(body.status)) throw new ApiError(400,"신규 수업 상태를 확인해 주세요.");
     await run("INSERT INTO class_sessions(id,session_date,start_time,end_time,title,capacity,wait_capacity,status,booking_closes_minutes,change_closes_minutes) VALUES(?,?,?,?,?,?,?,?,?,?)", id, sessionDate, startTime, endTime, body.title?.trim() || "발달 태권도", capacity, waitCapacity, status, bookingClosesMinutes, changeClosesMinutes);
     await materializeFixedReservations(sessionDate, sessionDate, id);
     const session = { id, sessionDate, startTime, endTime, title: body.title?.trim() || "발달 태권도", capacity, waitCapacity, status, bookingClosesMinutes, changeClosesMinutes }; await audit(request, actor, "create", "class_session", id, null, session); return ok({ session }, { status: 201 });

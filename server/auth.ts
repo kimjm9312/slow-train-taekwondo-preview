@@ -58,7 +58,7 @@ export async function currentUser(request: Request) {
   const tokenHash = await sha256(token);
   return one<AuthUser>(`SELECT u.id,u.username,u.role,u.name,u.phone,u.status,u.profile_image_key AS profileImageKey
     FROM auth_sessions s JOIN users u ON u.id=s.user_id
-    WHERE s.token_hash=? AND s.expires_at>CURRENT_TIMESTAMP AND u.status='active'`, tokenHash);
+    WHERE s.token_hash=? AND julianday(s.expires_at)>julianday('now') AND u.status='active'`, tokenHash);
 }
 
 export async function requireUser(request: Request) {
@@ -100,5 +100,5 @@ export async function ownsChild(user: AuthUser, childId: string) {
 }
 
 export async function cleanupExpiredSessions() {
-  await d1().prepare("DELETE FROM auth_sessions WHERE expires_at<=CURRENT_TIMESTAMP").run();
+  await d1().prepare("DELETE FROM auth_sessions WHERE julianday(expires_at)<=julianday('now')").run();
 }

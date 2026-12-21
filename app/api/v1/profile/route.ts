@@ -18,6 +18,7 @@ export async function PATCH(request: Request) {
     const before = await one<{ name: string; phone: string; profile_image_key: string | null }>("SELECT name,phone,profile_image_key FROM users WHERE id=?", user.id);
     const name = requiredText(body.name, "이름"), phone = requiredText(body.phone, "휴대전화");
     const profileImageKey = Object.hasOwn(body, "profileImageKey") ? body.profileImageKey || null : before?.profile_image_key || null;
+    if(profileImageKey && !profileImageKey.startsWith("profiles/"+user.id+"/")) throw new ApiError(403,"본인의 프로필 사진만 설정할 수 있습니다.");
     await run("UPDATE users SET name=?,phone=?,profile_image_key=?,updated_at=CURRENT_TIMESTAMP WHERE id=?", name, phone, profileImageKey, user.id);
     await audit(request, user, "update", "profile", user.id, before, { name, phone, profileImageKey });
     return ok({ profile: { ...user, name, phone, profileImageKey } });

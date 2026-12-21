@@ -1,6 +1,7 @@
-import { audit } from "../../../../server/audit";
+import { atomic,stmt,changed,logAction } from "../../../../server/atomic";
+import { starts,promote } from "../../../../server/seats";
 import { ownsChild, requireAdmin, requireUser } from "../../../../server/auth";
-import { d1, many, one } from "../../../../server/database";
+import { many, one } from "../../../../server/database";
 import { ApiError, handleApiError, jsonBody, ok, requiredText } from "../../../../server/http";
 import { endOfMonthIso, newId } from "../../../../server/ids";
 
@@ -16,16 +17,25 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const user = await requireUser(request), body = await jsonBody<{ reservationId?: string; reasonCode?: string; reasonText?: string }>(request), reservationId = requiredText(body.reservationId, "예약"), reasonCode = requiredText(body.reasonCode, "결석 사유"), row = await one<AbsenceReservation>(`SELECT r.id,r.child_id,r.session_id,r.status,s.session_date,s.start_time,s.change_closes_minutes FROM reservations r JOIN class_sessions s ON s.id=r.session_id WHERE r.id=?`, reservationId);
-    if (!row) throw new ApiError(404, "예약을 찾을 수 없습니다.", "NOT_FOUND"); if (!(await ownsChild(user, row.child_id))) throw new ApiError(403, "결석을 신청할 권한이 없습니다.", "FORBIDDEN"); if (row.status !== "confirmed") throw new ApiError(409, "참가 확정 수업만 결석 신청할 수 있습니다.", "INVALID_STATUS");
-    const onTime = (new Date(`${row.session_date}T${row.start_time}:00+09:00`).getTime() - Date.now()) / 60_000 > row.change_closes_minutes, customReason = reasonCode === "other", status = !onTime ? "late" : customReason ? "pending" : "approved", absenceId = newId("absence"), ticketId = status === "approved" ? newId("makeup") : null;
-    const statements = [
-      d1().prepare("INSERT INTO absences(id,reservation_id,reason_code,reason_text,status) VALUES(?,?,?,?,?)").bind(absenceId, reservationId, reasonCode, body.reasonText?.trim() || null, status),
-      d1().prepare("UPDATE reservations SET status='absent',updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(reservationId),
-      d1().prepare(`UPDATE reservations SET status='confirmed',wait_position=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=(SELECT id FROM reservations WHERE session_id=? AND status='waiting' ORDER BY created_at LIMIT 1)
-        AND (SELECT COUNT(*) FROM reservations WHERE session_id=? AND status='confirmed')<(SELECT capacity FROM class_sessions WHERE id=?)`).bind(row.session_id, row.session_id, row.session_id),
+    const user=await requireUser(request);
+    const body=await jsonBody<{reservationId:string;reasonCode:string;reasonText?:string}>(request);
+    const id=requiredText(body.reservationId,"예약"), reason=requiredText(body.reasonCode,"결석 사유");
+    if(!["personal","sick","other"].includes(reason)) throw new ApiError(400,"결석 사유를 확인해 주세요.");
+    const note=reason==="other"?requiredText(body.reasonText,"기타 사유"):null;
+    const row=await one<AbsenceReservation>("SELECT r.* FROM reservations r WHERE id=? AND booking_type IN ('regular','fixed','admin')",id);
+    if(!row || !await ownsChild(user,row.child_id)) throw new ApiError(403,"결석 신청이 가능한 예약이 아닙니다.");
+    const aid=newId("absence"),ticket=reason==="other"?null:newId("makeup"),status=ticket?"approved":"pending";
+    const steps=[
+      stmt(`UPDATE reservations SET status='absent',updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='confirmed'
+        AND attended_at IS NULL AND session_date=? AND EXISTS (SELECT 1 FROM class_sessions s WHERE s.id=reservations.session_id
+        AND s.status<>'cancelled' AND ${starts}>julianday('now')+s.change_closes_minutes/1440.0)`,id,row.session_date),
+      changed(),
+      stmt("INSERT INTO absences(id,reservation_id,reason_code,reason_text,status) VALUES(?,?,?,?,?)",aid,id,reason,note,status),
+      promote(row.session_id),logAction(user.id,"create","absence",aid)
     ];
-    if (ticketId) statements.push(d1().prepare("INSERT INTO makeup_tickets(id,child_id,source_type,source_id,status,expires_at) VALUES(?,?,?,?,?,?)").bind(ticketId, row.child_id, "absence", absenceId, "available", endOfMonthIso(new Date(row.session_date))));
-    await d1().batch(statements); await audit(request, user, "create", "absence", absenceId, null, { reservationId, reasonCode, status, ticketId }); return ok({ absence: { id: absenceId, reservationId, reasonCode, status }, makeupTicketId: ticketId }, { status: 201 });
-  } catch (error) { return handleApiError(error); }
+    if(ticket) steps.push(stmt("INSERT INTO makeup_tickets(id,child_id,source_type,source_id,expires_at) VALUES(?,?,'absence',?,?)",
+      ticket,row.child_id,aid,endOfMonthIso(new Date(row.session_date))));
+    await atomic(steps,"결석 신청이 마감됐거나 이미 처리된 예약입니다.");
+    return ok({absence:{id:aid,reservationId:id,status},makeupTicketId:ticket},{status:201});
+  } catch(error){return handleApiError(error);}
 }
